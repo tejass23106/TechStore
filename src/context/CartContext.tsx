@@ -115,12 +115,25 @@ export function CartProvider({
         /*
          * Merge guest cart into database cart.
          */
+        const itemsToKeep = [...guestItems];
+
         for (const guestItem of guestItems) {
           try {
             await addCartItem(
               guestItem.id,
               guestItem.quantity
             );
+            const mergedIndex = itemsToKeep.findIndex(
+              (item) => item.id === guestItem.id
+            );
+            if (mergedIndex !== -1) {
+              itemsToKeep.splice(mergedIndex, 1);
+              if (itemsToKeep.length > 0) {
+                saveGuestCart(itemsToKeep);
+              } else {
+                clearGuestCart();
+              }
+            }
           } catch (error) {
             console.error(
               `Failed to merge product ${guestItem.id}:`,
@@ -140,7 +153,11 @@ export function CartProvider({
 
         if (!cancelled) {
           setItems(convertApiCart(finalCart));
-          clearGuestCart();
+          if (itemsToKeep.length > 0) {
+            saveGuestCart(itemsToKeep);
+          } else {
+            clearGuestCart();
+          }
         }
       } catch (error) {
         console.error("Load cart error:", error);
@@ -194,7 +211,8 @@ export function CartProvider({
                   ...item,
                   quantity: Math.min(
                     item.quantity + 1,
-                    item.stock
+                    item.stock,
+                    99
                   ),
                 }
               : item
@@ -234,7 +252,7 @@ export function CartProvider({
       return;
     }
 
-    if (item.quantity >= item.stock) {
+    if (item.quantity >= Math.min(item.stock, 99)) {
       return;
     }
 

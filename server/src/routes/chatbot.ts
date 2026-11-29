@@ -71,6 +71,15 @@ router.post("/", chatbotRateLimiter, async (req, res) => {
       });
     }
 
+    if (
+      errorText.includes("temporarily unavailable") ||
+      errorText.includes("temporarily busy")
+    ) {
+      return res.status(503).json({
+        message: "TechStore AI is temporarily unavailable",
+      });
+    }
+
     return res.status(500).json({
       message: "Unable to process chatbot request",
     });

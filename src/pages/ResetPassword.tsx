@@ -1,9 +1,6 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
-
-const API_URL =
-import.meta.env.VITE_API_URL ||
-"http://localhost:5000/api";
+import { API_URL } from "../lib/apiConfig";
 
 export default function ResetPassword() {
 const navigate = useNavigate();
@@ -140,7 +137,6 @@ try {
 return ( <main className="flex min-h-screen items-center justify-center bg-gray-50 px-4"> <div className="w-full max-w-md rounded-2xl bg-white p-8 shadow-lg"> <div className="mb-8 text-center"> <h1 className="text-3xl font-bold text-gray-900">
 Reset Password </h1>
 
-```
       <p className="mt-2 text-gray-500">
         Create a new password for your TechStore
         account.

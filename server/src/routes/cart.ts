@@ -6,6 +6,10 @@ import {
   addCartItemSchema,
   updateCartItemSchema,
 } from "../Middleware/validation.js";
+import {
+  addCartQuantity,
+  CartQuantityLimitError,
+} from "../lib/cartQuantity.js";
 
 import {
   requireAuth,
@@ -102,56 +106,26 @@ router.post(
         });
       }
 
-      const cart = await prisma.cart.upsert({
-        where: {
+      await prisma.$transaction((tx) =>
+        addCartQuantity(
+          tx,
           userId,
-        },
-        create: {
-          userId,
-        },
-        update: {},
-      });
-
-      const existingItem = await prisma.cartItem.findUnique({
-        where: {
-          cartId_productId: {
-            cartId: cart.id,
-            productId,
-          },
-        },
-      });
-
-      const newQuantity = existingItem
-        ? existingItem.quantity + quantity
-        : quantity;
-
-      if (newQuantity > product.stock) {
-        return res.status(400).json({
-          message: `Only ${product.stock} item(s) available`,
-        });
-      }
-
-      await prisma.cartItem.upsert({
-        where: {
-          cartId_productId: {
-            cartId: cart.id,
-            productId,
-          },
-        },
-        create: {
-          cartId: cart.id,
           productId,
           quantity,
-        },
-        update: {
-          quantity: newQuantity,
-        },
-      });
+          product.stock
+        )
+      );
 
       return res.status(201).json({
         message: "Product added to cart",
       });
     } catch (error) {
+      if (error instanceof CartQuantityLimitError) {
+        return res.status(400).json({
+          message: error.message,
+        });
+      }
+
       console.error("Add to cart error:", error);
 
       return res.status(500).json({

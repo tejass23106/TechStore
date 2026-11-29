@@ -604,22 +604,12 @@ throw new Error(
   */
 
   if (
-  status === "DELIVERED" &&
+  ["CONFIRMED", "PROCESSING", "SHIPPED", "DELIVERED"].includes(status) &&
   existingOrder.paymentStatus !== "PAID"
   ) {
   return res.status(400).json({
   message:
-  "An order cannot be marked delivered before payment is confirmed",
-  });
-  }
-
-  if (
-  status === "CONFIRMED" &&
-  existingOrder.paymentStatus !== "PAID"
-  ) {
-  return res.status(400).json({
-  message:
-  "An order cannot be confirmed before payment is confirmed",
+  "An order cannot enter fulfillment before payment is confirmed",
   });
   }
 

@@ -2187,6 +2187,8 @@ DATABASE_URL=your_postgresql_connection_string
 
 FRONTEND_URL=https://tech-store-seven-brown.vercel.app
 
+APP_URL=https://tech-store-seven-brown.vercel.app
+
 RESEND_API_KEY=your_resend_api_key
 
 FROM_EMAIL=your_sender_email
@@ -2205,6 +2207,32 @@ RAZORPAY_PRO_PLAN_ID=your_razorpay_pro_plan_id
 Never commit real credentials to GitHub.
 
 Never place secret keys in frontend code.
+
+`FROM_EMAIL` must be an address on a domain you own and have verified in
+Resend; use the sender address you configure there (for example,
+`TechStore <no-reply@YOUR-VERIFIED-DOMAIN>` is a format illustration, not a
+literal value). Add the SPF/DKIM records shown by Resend to that domain's DNS
+and wait for Resend to confirm verification. Do not use
+`onboarding@resend.dev` for production recipients. Resend API acceptance
+confirms that the provider accepted the request; check Resend email events to
+confirm sent, delivered, bounced, rejected, or suppressed status.
+In production, `APP_URL` must be the HTTPS frontend origin used in password
+reset links.
+
+Password-reset links use `APP_URL`, store only a SHA-256 token hash, expire
+after 30 minutes, and are single-use. To test the backend reset/email behavior
+without sending production email, run `npm test` from `server/`; the tests
+mock both the database and Resend. For production diagnostics, inspect Render
+logs for the sanitized Resend status and message, then inspect the matching
+email ID in Resend events. An accepted API response is not proof of delivery.
+Configure `FRONTEND_URL` as the exact frontend origin (without a trailing
+slash), and keep `RESEND_API_KEY` only in Render's backend environment.
+`server/.env.example` lists the backend deployment values. Configure
+`RESEND_API_KEY`, `FROM_EMAIL`, `APP_URL`, and `FRONTEND_URL` in Render; keep
+`FRONTEND_URL` as the exact origin without a trailing slash. During local
+development, set `NODE_ENV=development` and use `APP_URL=http://localhost:5173`.
+For Vercel, set the public `VITE_API_URL` build variable to the backend API
+URL; never put the Resend key in a `VITE_` variable.
 
 ---
 

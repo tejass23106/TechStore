@@ -13,16 +13,6 @@ import {
   clearCart,
 } from "../chatbot/tools.js";
 
-const apiKey = process.env.GEMINI_API_KEY;
-
-if (!apiKey) {
-  throw new Error("GEMINI_API_KEY is not defined");
-}
-
-const ai = new GoogleGenAI({
-  apiKey,
-});
-
 const GEMINI_MODEL = "gemini-3.6-flash";
 
 /* -------------------------------------------------------------------------- */
@@ -613,6 +603,12 @@ export async function generateChatbotResponse(
    * Product catalog retrieval is no longer dependent on this section.
    */
 
+  const apiKey = process.env.GEMINI_API_KEY;
+  if (!apiKey) {
+    throw createUnavailableError();
+  }
+
+  const ai = new GoogleGenAI({ apiKey });
   const chatbotStart = performance.now();
 
   let response;
