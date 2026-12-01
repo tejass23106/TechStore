@@ -10,6 +10,8 @@ export type User = {
 export type AuthContextType = {
   user: User | null;
   loading: boolean;
+  authError: string | null;
+  retryAuthentication: () => Promise<void>;
 
   login: (
     email: string,

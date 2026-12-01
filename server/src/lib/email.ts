@@ -260,7 +260,7 @@ export async function sendEmailVerificationEmail(
    ORDER CONFIRMATION
    ========================================================= */
 
-export async function sendOrderConfirmationEmail({
+export async function sendOrderCreatedEmail({
   email,
   orderId,
   total,
@@ -271,17 +271,17 @@ export async function sendOrderConfirmationEmail({
 }) {
   return sendEmail({
     to: email,
-    subject: `TechStore order #${orderId} confirmed`,
+    subject: `TechStore order #${orderId} created — payment pending`,
     html: `
       <div style="font-family: Arial, sans-serif; max-width: 600px; margin: auto; color: #111;">
-        <h2>Order confirmed</h2>
+        <h2>Order created</h2>
 
         <p>
           Thank you for shopping with TechStore.
         </p>
 
         <p>
-          Your order has been successfully placed.
+          Your order is awaiting payment. It will be confirmed once payment is received.
         </p>
 
         <div

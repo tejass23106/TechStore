@@ -17,6 +17,9 @@ import chatbotRouter from "./routes/chatbot.js";
 import subscriptionRouter from "./routes/subscription.js";
 import proFeaturesRouter from "./routes/proFeatures.js";
 import { apiRateLimiter } from "./Middleware/rateLimit.js";
+import { dispatchPendingPaymentNotifications } from "./lib/paymentNotifications.js";
+import { expirePendingOrderReservations } from "./lib/orderReservations.js";
+import { dispatchPendingPaymentRecoveries } from "./lib/paymentRecovery.js";
 
 dotenv.config();
 
@@ -165,4 +168,18 @@ app.listen(PORT, () => {
   console.log(
     `TechStore server running on http://localhost:${PORT}`
   );
+  const runBackgroundJobs = () => {
+    void Promise.all([
+      dispatchPendingPaymentNotifications(),
+      expirePendingOrderReservations(),
+      dispatchPendingPaymentRecoveries(),
+    ]).catch(() => {
+      console.error("A background job failed; it will be retried");
+    });
+  };
+
+  runBackgroundJobs();
+  setInterval(() => {
+    runBackgroundJobs();
+  }, 30_000).unref();
 });

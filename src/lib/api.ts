@@ -77,8 +77,12 @@ export async function getCurrentUser() {
     credentials: "include",
   });
 
-  if (!response.ok) {
+  if (response.status === 401) {
     return null;
+  }
+
+  if (!response.ok) {
+    throw new Error(`Auth check failed with status ${response.status}`);
   }
 
   return response.json();

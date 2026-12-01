@@ -11,7 +11,7 @@ requireAuth,
 type AuthenticatedRequest,
 } from "../Middleware/auth.js";
 
-import { sendOrderConfirmationEmail } from "../lib/email.js";
+import { sendOrderCreatedEmail } from "../lib/email.js";
 
 const router = Router();
 
@@ -85,6 +85,29 @@ const router = Router();
      subtotal += item.product.price * item.quantity;
    }
 
+   for (const item of cart.items) {
+     const reserved = await tx.product.updateMany({
+       where: {
+         id: item.productId,
+         active: true,
+         stock: {
+           gte: item.quantity,
+         },
+       },
+       data: {
+         stock: {
+           decrement: item.quantity,
+         },
+       },
+     });
+
+     if (reserved.count !== 1) {
+       throw new Error(
+         `INSUFFICIENT_STOCK:${item.product.name}:${item.product.stock}`
+       );
+     }
+   }
+
    const deliveryFee = 0;
    const total = subtotal + deliveryFee;
 
@@ -110,6 +133,8 @@ const router = Router();
        subtotal,
        deliveryFee,
        total,
+       stockReserved: true,
+       expiresAt: new Date(Date.now() + 30 * 60 * 1000),
        items: {
          create: cart.items.map((item) => ({
            productId: item.productId,
@@ -146,7 +171,7 @@ const router = Router();
 
   if (user?.email) {
   try {
-  await sendOrderConfirmationEmail({
+  await sendOrderCreatedEmail({
   email: user.email,
   orderId: order.id,
   total: order.total,

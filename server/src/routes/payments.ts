@@ -17,8 +17,8 @@ import {
 requireAuth,
 type AuthenticatedRequest,
 } from "../Middleware/auth.js";
+import { finalizeCapturedPayment } from "../lib/paymentFinalization.js";
 
-import { sendPaymentConfirmationEmail } from "../lib/email.js";
 
 const router = Router();
 
@@ -95,6 +95,16 @@ key_secret: keySecret,
   });
   }
 
+  if (
+    !order.stockReserved ||
+    !order.expiresAt ||
+    order.expiresAt <= new Date()
+  ) {
+    return res.status(400).json({
+      message: "This order's inventory reservation has expired",
+    });
+  }
+
   /**
   * Reuse an existing Razorpay order.
   */
@@ -116,7 +126,7 @@ key_secret: keySecret,
   const amountInPaise = order.total * 100;
 
   if (
-  !Number.isInteger(amountInPaise) ||
+  !Number.isSafeInteger(amountInPaise) ||
   amountInPaise <= 0
   ) {
   return res.status(400).json({
@@ -262,30 +272,6 @@ key_secret: keySecret,
   }
 
   /**
-  * Idempotency.
-  */
-  if (order.paymentStatus === "PAID") {
-  return res.json({
-  message: "Payment already verified",
-  orderId: order.id,
-  paymentStatus: order.paymentStatus,
-  status: order.status,
-  });
-  }
-
-  if (order.status !== "PENDING") {
-  return res.status(400).json({
-  message: "This order is no longer pending",
-  });
-  }
-
-  if (order.paymentStatus !== "PENDING") {
-  return res.status(400).json({
-  message: "Payment has already been processed",
-  });
-  }
-
-  /**
   * Make sure the Razorpay order belongs to this
   * TechStore order.
   */
@@ -341,17 +327,8 @@ key_secret: keySecret,
   const razorpayOrder =
   await razorpay.orders.fetch(razorpayOrderId);
 
-  const expectedAmount = order.total * 100;
-
-  if (
-  razorpayOrder.amount !== expectedAmount ||
-  razorpayOrder.currency !== "INR"
-  ) {
-  return res.status(400).json({
-  message:
-  "Razorpay order amount or currency mismatch",
-  });
-  }
+  const providerOrderAmount =
+    Number(razorpayOrder.amount);
 
   /**
   * Verify the payment belongs to the Razorpay order
@@ -361,6 +338,8 @@ key_secret: keySecret,
   await razorpay.payments.fetch(
   razorpayPaymentId
   );
+  const paymentAmountPaise =
+    Number(razorpayPayment.amount);
 
   if (
   razorpayPayment.order_id !==
@@ -376,12 +355,12 @@ key_secret: keySecret,
   * Explicitly verify the actual payment amount.
   */
   if (
-  razorpayPayment.amount !== expectedAmount ||
-  razorpayPayment.currency !== "INR"
+  !Number.isSafeInteger(paymentAmountPaise) ||
+  paymentAmountPaise <= 0
   ) {
   return res.status(400).json({
   message:
-  "Razorpay payment amount or currency mismatch",
+  "Razorpay payment amount is invalid",
   });
   }
 
@@ -392,166 +371,36 @@ key_secret: keySecret,
   });
   }
 
-  /**
-  * Confirm payment, reduce stock and clear cart
-  * atomically.
-  */
-  const result = await prisma.$transaction(
-  async (tx) => {
-  const currentOrder =
-  await tx.order.findFirst({
-  where: {
-  id: parsedOrderId,
-  userId,
-  },
-  include: {
-  items: true,
-  },
-  });
-
-  
-     if (!currentOrder) {
-       throw new Error("Order not found");
-     }
-
-     /**
-      * Another process, such as the Razorpay webhook,
-      * may have completed this payment first.
-      *
-      * In that case, do not send another confirmation
-      * email from this request.
-      */
-     if (currentOrder.paymentStatus === "PAID") {
-       return {
-         order: currentOrder,
-         paymentConfirmedByThisRequest: false,
-       };
-     }
-
-     if (
-       currentOrder.status !== "PENDING" ||
-       currentOrder.paymentStatus !== "PENDING"
-     ) {
-       throw new Error("ORDER_NOT_PENDING");
-     }
-
-     /**
-      * Reduce stock only if sufficient stock exists.
-      */
-     for (const item of currentOrder.items) {
-       const updatedProduct =
-         await tx.product.updateMany({
-           where: {
-             id: item.productId,
-             stock: {
-               gte: item.quantity,
-             },
-           },
-           data: {
-             stock: {
-               decrement: item.quantity,
-             },
-           },
-         });
-
-       if (updatedProduct.count !== 1) {
-         throw new Error(
-           `Insufficient stock for product ${item.productId}`
-         );
-       }
-     }
-
-     /**
-      * Mark order as paid and confirmed.
-      */
-     const updatedOrder =
-       await tx.order.update({
-         where: {
-           id: currentOrder.id,
-         },
-         data: {
-           paymentStatus: "PAID",
-           status: "CONFIRMED",
-           razorpayPaymentId,
-           razorpaySignature,
-         },
-       });
-
-     /**
-      * Clear the authenticated user's cart.
-      */
-     await tx.cartItem.deleteMany({
-       where: {
-         cart: {
-           userId,
-         },
-       },
-     });
-
-     return {
-       order: updatedOrder,
-       paymentConfirmedByThisRequest: true,
-     };
-   }
-  
-
+  const result = await prisma.$transaction((tx) =>
+  finalizeCapturedPayment(tx, {
+    orderId: parsedOrderId,
+    userId,
+    razorpayOrderId,
+    paymentId: razorpayPaymentId,
+    signature: razorpaySignature,
+    amountPaise: paymentAmountPaise,
+    currency: razorpayPayment.currency,
+    providerOrderAmountPaise: providerOrderAmount,
+    providerOrderCurrency: razorpayOrder.currency,
+  })
   );
 
-  /**
-  * Only send the payment confirmation email if
-  * THIS request actually completed the payment.
-  *
-  * This prevents duplicate emails when the webhook
-  * wins the race.
-  */
-  if (result.paymentConfirmedByThisRequest) {
-  try {
-  const user = await prisma.user.findUnique({
-  where: {
-  id: userId,
-  },
-  select: {
-  email: true,
-  },
+  if (result === "RECOVERY_REQUIRED") {
+  return res.status(202).json({
+    message:
+      "Payment was captured after the reservation became unavailable. A refund or reconciliation has been queued.",
+    orderId: parsedOrderId,
+    paymentStatus: "PENDING",
   });
-
-  
-     if (user?.email) {
-       await sendPaymentConfirmationEmail({
-         email: user.email,
-         orderId: result.order.id,
-         paymentId: razorpayPaymentId,
-         amount: result.order.total,
-       });
-     }
-   } catch (emailError) {
-     console.error(
-       "Payment confirmation email failed:",
-       emailError
-     );
-   }
-  
-
   }
 
   return res.json({
   message: "Payment verified successfully",
-  orderId: result.order.id,
-  paymentStatus:
-  result.order.paymentStatus,
-  status: result.order.status,
+  orderId: parsedOrderId,
+  paymentStatus: "PAID",
+  status: "CONFIRMED",
   });
   } catch (error) {
-  if (
-  error instanceof Error &&
-  error.message === "ORDER_NOT_PENDING"
-  ) {
-  return res.status(400).json({
-  message:
-  "This order is no longer pending",
-  });
-  }
-
   console.error(
   "Verify Razorpay payment error:",
   error

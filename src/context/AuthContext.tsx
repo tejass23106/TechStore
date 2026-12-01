@@ -1,4 +1,5 @@
 import {
+  useCallback,
   useEffect,
   useState,
   type ReactNode,
@@ -15,6 +16,23 @@ import {
   logoutUser,
 } from "../lib/api";
 
+async function readAuthentication() {
+  try {
+    const data = await getCurrentUser();
+    return {
+      user: data?.user ?? null,
+      error: null,
+    };
+  } catch (error) {
+    return {
+      user: null,
+      error:
+        error instanceof Error
+          ? error.message
+          : "Authentication check failed",
+    };
+  }
+}
 
 
 
@@ -28,25 +46,29 @@ export function AuthProvider({
 }) {
   const [user, setUser] = useState<User | null>(null);
   const [loading, setLoading] = useState(true);
+  const [authError, setAuthError] = useState<string | null>(null);
+
+  const retryAuthentication = useCallback(async () => {
+    setLoading(true);
+    setAuthError(null);
+    const result = await readAuthentication();
+    setUser(result.user);
+    setAuthError(result.error);
+    setLoading(false);
+  }, []);
 
   useEffect(() => {
-    async function checkAuthentication() {
-      try {
-        const data = await getCurrentUser();
+    let active = true;
+    void readAuthentication().then((result) => {
+      if (!active) return;
+      setUser(result.user);
+      setAuthError(result.error);
+      setLoading(false);
+    });
 
-        if (data?.user) {
-          setUser(data.user);
-        } else {
-          setUser(null);
-        }
-      } catch {
-        setUser(null);
-      } finally {
-        setLoading(false);
-      }
-    }
-
-    checkAuthentication();
+    return () => {
+      active = false;
+    };
   }, []);
 
   async function login(
@@ -60,6 +82,7 @@ export function AuthProvider({
 
     if (data?.user) {
       setUser(data.user);
+      setAuthError(null);
     }
   }
 
@@ -76,6 +99,7 @@ export function AuthProvider({
 
     if (data?.user) {
       setUser(data.user);
+      setAuthError(null);
     }
 
     return {
@@ -87,6 +111,7 @@ export function AuthProvider({
   async function logout() {
     await logoutUser();
     setUser(null);
+    setAuthError(null);
   }
 
   return (
@@ -94,6 +119,8 @@ export function AuthProvider({
       value={{
         user,
         loading,
+        authError,
+        retryAuthentication,
         login,
         register,
         logout,

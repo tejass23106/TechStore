@@ -2290,6 +2290,31 @@ npx prisma generate
 
 Run the required database migrations/schema workflow for the current Prisma setup.
 
+### Safe rollout for the order reservation migration
+
+The migration `20261201190000_add_order_reservation_and_notifications` adds
+inventory reservations, payment recovery, notification leases, and confirmed
+inventory-return records. It does not deduct stock for existing orders.
+
+1. Back up the PostgreSQL database and test this migration against a disposable
+   or staging database.
+2. Pause checkout and order/payment writes while deploying the migration.
+3. From `server/`, run `npx prisma migrate deploy`.
+4. Deploy the backend version that requires the new schema, verify its health,
+   then re-enable checkout.
+
+Pending orders from the previous release did not reserve stock. Unpaid legacy
+pending orders are cancelled by the migration without changing product stock.
+Legacy pending orders already marked paid are recorded for manual reconciliation
+and are not automatically fulfilled or refunded.
+
+There is intentionally no automatic down migration. Do not remove the added
+columns or tables after the new backend has written reservations, returns, or
+recovery records. If application rollback is necessary, keep checkout and
+payment capture disabled until a compatible backend is restored; the previous
+payment flow can double-decrement stock reserved by the new flow. Reconcile
+in-flight payments and take a fresh backup before any manual rollback.
+
 Seed the database if the seed configuration is being used:
 
 ```powershell
@@ -3102,7 +3127,7 @@ Resend keys
 
 ## Payment explanation
 
-> The checkout first creates a pending TechStore order. The backend then creates a corresponding Razorpay order. After the customer pays, the backend verifies the Razorpay signature, amount, currency, payment ownership, and captured status. Only after those checks pass does the database transaction mark the order as paid, confirm the order, reduce stock, and clear the cart.
+> The checkout first creates a pending TechStore order and atomically reserves its stock. The backend then creates a corresponding Razorpay order. After the customer pays, the backend verifies the Razorpay signature, amount, currency, payment ownership, and captured status. A conditional database transition confirms payment only while the reservation is still valid, then clears the cart. Captured payments whose reservation expired or was cancelled are durably queued for refund or reconciliation rather than being silently discarded.
 
 ---
 
