@@ -60,7 +60,7 @@ const router = Router();
   },
   });
 
-  
+
    if (!cart || cart.items.length === 0) {
      throw new Error("CART_EMPTY");
    }
@@ -152,7 +152,6 @@ const router = Router();
        },
      },
    });
-  
 
   });
 
@@ -196,7 +195,7 @@ const router = Router();
   });
   }
 
-  
+
    if (error.message === "PRODUCT_INACTIVE") {
      return res.status(400).json({
        message:
@@ -217,7 +216,7 @@ const router = Router();
        message: `Insufficient stock for ${productName}. Only ${stock} item(s) available`,
      });
    }
-  
+
 
   }
 

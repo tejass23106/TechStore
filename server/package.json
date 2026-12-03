@@ -6,7 +6,7 @@
   "scripts": {
     "dev": "tsx watch src/server.ts",
     "build": "tsc",
-    "test": "node --import ./test/setup.mjs --import tsx --test ./test ./src",
+    "test": "node --import ./test/setup.mjs --import tsx --test ./test ./src ./test/EcommerceScenariosTest.ts",
     "start": "node dist/server.js",
     "seed": "tsx prisma/seed.ts",
     "postinstall": "prisma generate"

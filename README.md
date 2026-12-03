@@ -1,4 +1,4 @@
-#  TechStore
+# 🛒 TechStore
 
 ### A Modern Full-Stack E-Commerce Platform
 
@@ -34,7 +34,7 @@ The platform supports customer accounts, product discovery, shopping carts, wish
 -  **Security** – Password hashing, HTTP-only cookies, validation, rate limiting, and authorization.
 -  **Responsive Design** – Optimized shopping experience across desktop and mobile devices.
 
-###  Tech Stack
+### 🧰 Tech Stack
 
 | Category | Technologies |
 |---|---|
@@ -48,7 +48,7 @@ The platform supports customer accounts, product discovery, shopping carts, wish
 | Security | bcrypt, Zod, Helmet, CORS |
 | Deployment | Vercel, Render |
 
-###  Live Deployment
+### 🌐 Live Deployment
 
 | Service | URL |
 |---|---|
@@ -2295,6 +2295,9 @@ Run the required database migrations/schema workflow for the current Prisma setu
 The migration `20261201190000_add_order_reservation_and_notifications` adds
 inventory reservations, payment recovery, notification leases, and confirmed
 inventory-return records. It does not deduct stock for existing orders.
+The branch-local `20261108091023_add_stock_reservations` migration is retained
+as a no-op because the newer migration is authoritative for the integrated
+schema. A following migration adds webhook event leases.
 
 1. Back up the PostgreSQL database and test this migration against a disposable
    or staging database.

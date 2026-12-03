@@ -1,0 +1,3 @@
+-- Superseded by 20261201190000_add_order_reservation_and_notifications.
+-- Retained because this unapplied feature-branch migration is part of the
+-- branch history; the authoritative migration adds the reservation fields.

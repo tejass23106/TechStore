@@ -11,8 +11,11 @@ sendProSubscriptionEndedEmail,
 import prisma from "../lib/prisma.js";
 import { finalizeCapturedPayment } from "../lib/paymentFinalization.js";
 import { accountProcessedRefund } from "../lib/refundAccounting.js";
+import { acquireWebhookEventLease } from "../lib/webhookLeases.js";
 
 const router = Router();
+const WEBHOOK_LEASE_DURATION_MS = 60 * 1000;
+const WEBHOOK_HEARTBEAT_INTERVAL_MS = 20 * 1000;
 
 function getSubscriptionEntity(payload: unknown) {
 if (
@@ -99,6 +102,9 @@ return Number.isNaN(date.getTime()) ? null : date;
   }
 
 router.post("/", async (req, res) => {
+let webhookLease: { eventId: string; workerToken: string } | null = null;
+let heartbeatTimer: ReturnType<typeof setInterval> | undefined;
+
 try {
 console.log("🔔 RAZORPAY WEBHOOK RECEIVED");
 console.log(
@@ -213,58 +219,85 @@ if (!event || event.length > 100) {
  * =====================================================
  */
 
-const existingEvent =
-  await prisma.razorpayWebhookEvent.findUnique({
-    where: {
-      id: eventId,
+const leaseNow = new Date();
+const workerToken = crypto.randomUUID();
+const leaseUntil = new Date(
+  leaseNow.getTime() + WEBHOOK_LEASE_DURATION_MS,
+);
+const leaseStatus = await acquireWebhookEventLease(
+  {
+    create: (input) =>
+      prisma.razorpayWebhookEvent.create({
+        data: {
+          ...input,
+          processed: false,
+        },
+      }),
+    find: (id) =>
+      prisma.razorpayWebhookEvent.findUnique({
+        where: { id },
+        select: { processed: true },
+      }),
+    claim: async (input) => {
+      const result =
+        await prisma.razorpayWebhookEvent.updateMany({
+          where: {
+            id: input.id,
+            processed: false,
+            OR: [
+              { lockedUntil: null },
+              { lockedUntil: { lte: input.now } },
+            ],
+          },
+          data: {
+            lockedUntil: input.lockedUntil,
+            lockedBy: input.lockedBy,
+          },
+        });
+      return result.count;
     },
-  });
+  },
+  {
+    id: eventId,
+    event,
+    now: leaseNow,
+    leaseUntil,
+    workerToken,
+  },
+);
 
-if (existingEvent?.processed) {
-  console.log(
-    `Webhook ${eventId} already processed.`,
-  );
-
+if (leaseStatus === "PROCESSED") {
   return res.json({
     message: "Webhook event already processed",
   });
 }
 
-if (!existingEvent) {
-  try {
-    await prisma.razorpayWebhookEvent.create({
-      data: {
-        id: eventId,
-        event,
-        processed: false,
-      },
-    });
-  } catch (error) {
-    if (
-      !(
-        error instanceof
-        Prisma.PrismaClientKnownRequestError
-      ) ||
-      error.code !== "P2002"
-    ) {
-      throw error;
-    }
-
-    const duplicateEvent =
-      await prisma.razorpayWebhookEvent.findUnique({
-        where: {
-          id: eventId,
-        },
-      });
-
-    if (duplicateEvent?.processed) {
-      return res.json({
-        message:
-          "Webhook event already processed",
-      });
-    }
-  }
+if (leaseStatus === "BUSY") {
+  return res.status(429).json({
+    message: "Webhook event is currently being processed; retry later",
+  });
 }
+
+webhookLease = { eventId, workerToken };
+heartbeatTimer = setInterval(() => {
+  void prisma.razorpayWebhookEvent
+    .updateMany({
+      where: {
+        id: eventId,
+        processed: false,
+        lockedBy: workerToken,
+      },
+      data: {
+        lockedUntil: new Date(
+          Date.now() + WEBHOOK_LEASE_DURATION_MS,
+        ),
+      },
+    })
+    .catch((error: unknown) => {
+      console.error(`Webhook lease heartbeat failed for ${eventId}:`, error);
+    });
+}, WEBHOOK_HEARTBEAT_INTERVAL_MS);
+heartbeatTimer.unref?.();
 
 /**
  * =====================================================
@@ -1079,6 +1112,30 @@ return res.status(500).json({
 });
 
 
+} finally {
+  if (heartbeatTimer) {
+    clearInterval(heartbeatTimer);
+  }
+
+  if (webhookLease) {
+    try {
+      await prisma.razorpayWebhookEvent.updateMany({
+        where: {
+          id: webhookLease.eventId,
+          lockedBy: webhookLease.workerToken,
+        },
+        data: {
+          lockedUntil: null,
+          lockedBy: null,
+        },
+      });
+    } catch (error) {
+      console.error(
+        `Failed to release webhook lease for ${webhookLease.eventId}:`,
+        error,
+      );
+    }
+  }
 }
 });
 
