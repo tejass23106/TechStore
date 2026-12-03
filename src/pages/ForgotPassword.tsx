@@ -1,9 +1,6 @@
 import { useState, type FormEvent } from "react";
 import { Link } from "react-router-dom";
-
-const API_URL =
-  import.meta.env.VITE_API_URL ||
-  "http://localhost:5000/api";
+import { API_URL } from "../lib/apiConfig";
 
 export default function ForgotPassword() {
   const [email, setEmail] = useState("");
@@ -29,7 +26,7 @@ export default function ForgotPassword() {
             "Content-Type": "application/json",
           },
           body: JSON.stringify({
-            email,
+            email: email.trim(),
           }),
         }
       );
@@ -63,19 +60,26 @@ export default function ForgotPassword() {
           </h1>
 
           <p className="mt-2 text-gray-500">
-            Enter your email and we'll send you a
-            password reset link.
+            Enter your email to request a password
+            reset link.
           </p>
         </div>
 
         {message && (
-          <div className="mb-5 rounded-lg bg-green-50 px-4 py-3 text-sm text-green-700">
+          <div
+            role="status"
+            aria-live="polite"
+            className="mb-5 rounded-lg bg-blue-50 px-4 py-3 text-sm text-blue-700"
+          >
             {message}
           </div>
         )}
 
         {error && (
-          <div className="mb-5 rounded-lg bg-red-50 px-4 py-3 text-sm text-red-600">
+          <div
+            role="alert"
+            className="mb-5 rounded-lg bg-red-50 px-4 py-3 text-sm text-red-600"
+          >
             {error}
           </div>
         )}
@@ -100,6 +104,7 @@ export default function ForgotPassword() {
                 setEmail(event.target.value)
               }
               placeholder="Enter your email"
+              autoComplete="email"
               required
               className="w-full rounded-lg border border-gray-300 px-4 py-3 outline-none transition focus:border-black"
             />

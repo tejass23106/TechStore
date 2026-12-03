@@ -1,5 +1,4 @@
-const API_URL =
-  import.meta.env.VITE_API_URL || "http://localhost:5000/api";
+import { API_URL } from "./apiConfig";
 
 export async function getProducts() {
   const response = await fetch(`${API_URL}/products`);
@@ -78,8 +77,12 @@ export async function getCurrentUser() {
     credentials: "include",
   });
 
-  if (!response.ok) {
+  if (response.status === 401) {
     return null;
+  }
+
+  if (!response.ok) {
+    throw new Error(`Auth check failed with status ${response.status}`);
   }
 
   return response.json();

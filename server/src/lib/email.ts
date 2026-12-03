@@ -1,49 +1,142 @@
 import { Resend } from "resend";
 
-console.log(
-  "Resend API key loaded:",
-  process.env.RESEND_API_KEY
-    ? `YES (${process.env.RESEND_API_KEY.length} characters)`
-    : "NO"
-);
+type ResendClient = Pick<Resend, "emails">;
+type ResendClientFactory = (apiKey: string) => ResendClient;
 
-const resend = new Resend(process.env.RESEND_API_KEY);
-
-const APP_URL =
-  process.env.APP_URL || "http://localhost:5173";
-
-const FROM_EMAIL =
-  process.env.FROM_EMAIL || "onboarding@resend.dev";
-
-async function sendEmail({
-  to,
-  subject,
-  html,
-}: {
+type EmailContent = {
   to: string;
   subject: string;
   html: string;
-}) {
-  const { data, error } = await resend.emails.send({
-    from: FROM_EMAIL,
+};
+
+export class EmailConfigurationError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "EmailConfigurationError";
+  }
+}
+
+export class EmailProviderError extends Error {
+  constructor(
+    readonly statusCode: number | null,
+    readonly providerMessage: string
+  ) {
+    super("Resend rejected the email request");
+    this.name = "EmailProviderError";
+  }
+}
+
+function getAppUrl() {
+  const configuredUrl = process.env.APP_URL?.trim();
+  if (!configuredUrl && process.env.NODE_ENV !== "development") {
+    throw new EmailConfigurationError(
+      "APP_URL is required to send email links outside local development"
+    );
+  }
+
+  const appUrl = configuredUrl || "http://localhost:5173";
+  let parsedUrl: URL;
+  try {
+    parsedUrl = new URL(appUrl);
+  } catch {
+    throw new EmailConfigurationError(
+      "APP_URL must be a valid absolute URL"
+    );
+  }
+
+  if (!["http:", "https:"].includes(parsedUrl.protocol)) {
+    throw new EmailConfigurationError(
+      "APP_URL must use HTTP or HTTPS"
+    );
+  }
+
+  if (
+    process.env.NODE_ENV !== "development" &&
+    parsedUrl.protocol !== "https:"
+  ) {
+    throw new EmailConfigurationError(
+      "APP_URL must use HTTPS outside local development"
+    );
+  }
+
+  return appUrl.replace(/\/+$/, "");
+}
+
+function getEmailConfiguration() {
+  const apiKey = process.env.RESEND_API_KEY?.trim();
+  const fromEmail = process.env.FROM_EMAIL?.trim();
+
+  if (!apiKey) {
+    throw new EmailConfigurationError(
+      "RESEND_API_KEY is required to send email"
+    );
+  }
+
+  if (!fromEmail) {
+    throw new EmailConfigurationError(
+      "FROM_EMAIL is required to send email"
+    );
+  }
+
+  const address = fromEmail.match(/<([^<>]+)>$/)?.[1] ?? fromEmail;
+  if (
+    !/^[^\s<>@]+@(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}$/i.test(
+      address
+    ) ||
+    address.toLowerCase().endsWith("@resend.dev")
+  ) {
+    throw new EmailConfigurationError(
+      "FROM_EMAIL must be a valid address on your verified domain"
+    );
+  }
+
+  return { apiKey, fromEmail };
+}
+
+function sanitizeProviderMessage(message: string) {
+  return message
+    .replace(
+      /\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/gi,
+      "[email redacted]"
+    )
+    .replace(/\bre_[A-Za-z0-9_-]+\b/g, "[credential redacted]")
+    .slice(0, 500);
+}
+
+export function createEmailSender(
+  createClient: ResendClientFactory = (apiKey) =>
+    new Resend(apiKey)
+) {
+  return async function sendEmail({
     to,
     subject,
     html,
-  });
-
-  if (error) {
-    console.error("Resend email error:", {
-      name: error.name,
-      message: error.message,
-      statusCode: error.statusCode,
-      details: error,
+  }: EmailContent) {
+    const { apiKey, fromEmail } = getEmailConfiguration();
+    const resend = createClient(apiKey);
+    const { data, error } = await resend.emails.send({
+      from: fromEmail,
+      to,
+      subject,
+      html,
     });
 
-    throw new Error("Failed to send email");
-  }
+    if (error) {
+      throw new EmailProviderError(
+        error.statusCode,
+        sanitizeProviderMessage(error.message)
+      );
+    }
 
-  return data;
+    if (!data?.id) {
+      throw new Error("Resend returned no email ID");
+    }
+
+    return data.id;
+  };
 }
+
+const sendEmail = createEmailSender();
 
 /* =========================================================
    PASSWORD RESET
@@ -54,7 +147,7 @@ export async function sendPasswordResetEmail(
   resetToken: string
 ) {
   const resetUrl =
-    `${APP_URL}/reset-password?token=${encodeURIComponent(
+    `${getAppUrl()}/reset-password?token=${encodeURIComponent(
       resetToken
     )}`;
 
@@ -115,7 +208,7 @@ export async function sendEmailVerificationEmail(
   verificationToken: string
 ) {
   const verificationUrl =
-    `${APP_URL}/verify-email?token=${encodeURIComponent(
+    `${getAppUrl()}/verify-email?token=${encodeURIComponent(
       verificationToken
     )}`;
 
@@ -167,7 +260,7 @@ export async function sendEmailVerificationEmail(
    ORDER CONFIRMATION
    ========================================================= */
 
-export async function sendOrderConfirmationEmail({
+export async function sendOrderCreatedEmail({
   email,
   orderId,
   total,
@@ -178,17 +271,17 @@ export async function sendOrderConfirmationEmail({
 }) {
   return sendEmail({
     to: email,
-    subject: `TechStore order #${orderId} confirmed`,
+    subject: `TechStore order #${orderId} created — payment pending`,
     html: `
       <div style="font-family: Arial, sans-serif; max-width: 600px; margin: auto; color: #111;">
-        <h2>Order confirmed</h2>
+        <h2>Order created</h2>
 
         <p>
           Thank you for shopping with TechStore.
         </p>
 
         <p>
-          Your order has been successfully placed.
+          Your order is awaiting payment. It will be confirmed once payment is received.
         </p>
 
         <div

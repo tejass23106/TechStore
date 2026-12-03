@@ -16,7 +16,11 @@ adminUpdateProductSchema,
 adminStockSchema,
 adminActiveSchema,
 adminOrderStatusSchema,
+adminOrderReturnSchema,
 } from "../Middleware/validation.js";
+import { cancelPendingReservedOrder } from "../lib/orderReservations.js";
+import { isAllowedOrderTransition } from "../lib/orderStateMachine.js";
+import { recordReceivedInventory } from "../lib/inventoryReturns.js";
 
 const router = Router();
 
@@ -127,12 +131,13 @@ throw new Error(
      },
    }),
 
-   prisma.order.aggregate({
+   prisma.order.findMany({
      where: {
        paymentStatus: "PAID",
      },
-     _sum: {
+     select: {
        total: true,
+       refundedAmount: true,
      },
    }),
   
@@ -148,7 +153,13 @@ throw new Error(
   paidOrders,
   pendingOrders,
   lowStockProducts,
-  totalSales: sales._sum.total ?? 0,
+  totalSales: sales.reduce(
+    (sum, order) =>
+      sum +
+      order.total -
+      Number(order.refundedAmount),
+    0
+  ),
   },
   });
   } catch (error) {
@@ -164,6 +175,61 @@ throw new Error(
   }
   }
   );
+
+router.post(
+  "/orders/:id/returns",
+  requireAuth,
+  requireAdmin,
+  validate(adminOrderReturnSchema),
+  async (req, res) => {
+    try {
+      const orderId = parsePositiveInteger(req.params.id);
+      if (orderId === null) {
+        return res.status(400).json({
+          message: "Invalid order ID",
+        });
+      }
+
+      const { idempotencyKey, items } = req.body;
+      const result = await prisma.$transaction((tx) =>
+        recordReceivedInventory(
+          tx,
+          orderId,
+          idempotencyKey,
+          items
+        )
+      );
+
+      return res.json({
+        message: "Returned inventory recorded",
+        ...result,
+      });
+    } catch (error) {
+      if (error instanceof Error) {
+        const messages: Record<string, string> = {
+          ORDER_NOT_RETURNABLE:
+            "Inventory returns require a paid, shipped or delivered order",
+          RETURN_ITEM_NOT_FOUND:
+            "One or more order items were not found",
+          RETURN_KEY_REUSED:
+            "The idempotency key was already used for a different return",
+          RETURN_QUANTITY_EXCEEDED:
+            "Return quantity exceeds the unreturned quantity",
+        };
+        if (messages[error.message]) {
+          return res.status(409).json({
+            message: messages[error.message],
+          });
+        }
+      }
+
+      console.error("Admin inventory return failed");
+      return res.status(500).json({
+        message: "Failed to record returned inventory",
+      });
+    }
+  }
+);
 
 /**
 
@@ -583,8 +649,11 @@ throw new Error(
   where: {
   id: orderId,
   },
-  include: {
-    items: true,
+  select: {
+  id: true,
+  status: true,
+  paymentStatus: true,
+  stockReserved: true,
   },
   });
 
@@ -594,117 +663,80 @@ throw new Error(
   });
   }
 
-  // Idempotency: if already at the requested status, return success
-  if (existingOrder.status === status) {
-    return res.json({
-      message: "Order status updated successfully",
-      order: existingOrder,
-    });
-  }
-
-  // Terminal states cannot be changed
-  if (existingOrder.status === "DELIVERED") {
+  if (
+    status === "CANCELLED" &&
+    existingOrder.paymentStatus === "PAID"
+  ) {
     return res.status(400).json({
-      message: "A delivered order cannot be moved to another status",
-    });
-  }
-
-  if (existingOrder.status === "CANCELLED") {
-    return res.status(400).json({
-      message: "A cancelled order cannot be reopened or shipped",
+      message:
+        "Paid-order cancellation is not supported here. Initiate and confirm a refund through the separate authorized Razorpay process first.",
     });
   }
 
   /*
-  * Payment state is controlled by the Razorpay payment/webhook flow.
-  * Admin may only change fulfillment status.
+  * Payment state is controlled by the
+  * Razorpay payment/webhook flow.
   *
-  * Confirming, processing, shipping, or delivering an unpaid order is prohibited.
+  * Admin may only change fulfillment status.
   */
+
   if (
-    (status === "CONFIRMED" ||
-      status === "PROCESSING" ||
-      status === "SHIPPED" ||
-      status === "DELIVERED") &&
-    existingOrder.paymentStatus !== "PAID"
+    !isAllowedOrderTransition(
+      existingOrder.status,
+      status,
+      existingOrder.paymentStatus
+    )
   ) {
     return res.status(400).json({
-      message:
-        "An order cannot be confirmed, processed, shipped, or delivered before payment is confirmed",
+      message: `Order cannot transition from ${existingOrder.status} to ${status}`,
     });
   }
 
-  // Shipping requires an order to be CONFIRMED or PROCESSING
-  if (status === "SHIPPED") {
-    if (
-      existingOrder.status !== "CONFIRMED" &&
-      existingOrder.status !== "PROCESSING"
-    ) {
-      return res.status(400).json({
-        message:
-          "An order must be confirmed or in processing before it can be shipped",
-      });
-    }
-  }
-
-  // Delivering requires an order to have been SHIPPED
-  if (status === "DELIVERED") {
-    if (existingOrder.status !== "SHIPPED") {
-      return res.status(400).json({
-        message:
-          "An order must be shipped before it can be marked as delivered",
-      });
-    }
-  }
-
-  // Cancelling an order
-  if (status === "CANCELLED") {
-    if (existingOrder.status === "SHIPPED") {
-      return res.status(400).json({
-        message: "A shipped order cannot be cancelled directly",
-      });
-    }
-
-    const order = await prisma.$transaction(async (tx) => {
-      const updated = await tx.order.update({
-        where: { id: orderId },
-        data: {
-          status: "CANCELLED",
-          stockReserved: false,
+  const order = await prisma.$transaction(async (tx) => {
+    if (status === existingOrder.status) {
+      return tx.order.findUniqueOrThrow({
+        where: {
+          id: orderId,
         },
       });
+    }
 
-      // If stock was reserved for this order (unpaid reservation), restore stock
-      if (existingOrder.stockReserved) {
-        for (const item of existingOrder.items) {
-          await tx.product.update({
-            where: { id: item.productId },
-            data: {
-              stock: {
-                increment: item.quantity,
-              },
-            },
-          });
-        }
+    if (status === "CANCELLED" && existingOrder.stockReserved) {
+      const released = await cancelPendingReservedOrder(
+        tx,
+        orderId
+      );
+      if (!released) {
+        throw new Error("ORDER_STATUS_CONFLICT");
       }
+    } else {
+      const updated = await tx.order.updateMany({
+        where: {
+          id: orderId,
+          status: existingOrder.status,
+          paymentStatus: existingOrder.paymentStatus,
+          stockReserved: existingOrder.stockReserved,
+        },
+        data: {
+          status,
+          ...(status === "CANCELLED"
+            ? {
+                stockReserved: false,
+                expiresAt: null,
+              }
+            : {}),
+        },
+      });
+      if (updated.count !== 1) {
+        throw new Error("ORDER_STATUS_CONFLICT");
+      }
+    }
 
-      return updated;
+    return tx.order.findUniqueOrThrow({
+      where: {
+        id: orderId,
+      },
     });
-
-    return res.json({
-      message: "Order status updated successfully",
-      order,
-    });
-  }
-
-  const order =
-  await prisma.order.update({
-  where: {
-  id: orderId,
-  },
-  data: {
-  status,
-  },
   });
 
   return res.json({
@@ -713,6 +745,16 @@ throw new Error(
   order,
   });
   } catch (error) {
+  if (
+    error instanceof Error &&
+    error.message === "ORDER_STATUS_CONFLICT"
+  ) {
+    return res.status(409).json({
+      message:
+        "Order state changed concurrently; reload and try again",
+    });
+  }
+
   console.error(
   "Admin update order status error:",
   error

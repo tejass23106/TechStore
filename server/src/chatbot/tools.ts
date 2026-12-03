@@ -1,4 +1,8 @@
 import prisma from "../lib/prisma.js";
+import {
+  addCartQuantity,
+  CartQuantityLimitError,
+} from "../lib/cartQuantity.js";
 
 export interface ProductSearchArgs {
 query?: string;
@@ -299,62 +303,28 @@ message: `Only ${product.stock} item(s) of ${product.name} are available.`,
 };
 }
 
-const cart = await prisma.cart.upsert({
-where: {
-userId,
-},
-create: {
-userId,
-},
-update: {},
-});
+let newQuantity: number;
 
-const existingItem = await prisma.cartItem.findUnique({
-where: {
-cartId_productId: {
-cartId: cart.id,
-productId: product.id,
-},
-},
-});
+try {
+  newQuantity = await prisma.$transaction((tx) =>
+    addCartQuantity(
+      tx,
+      userId,
+      product.id,
+      quantity,
+      product.stock
+    )
+  );
+} catch (error) {
+  if (error instanceof CartQuantityLimitError) {
+    return {
+      success: false,
+      message: error.message,
+    };
+  }
 
-const newQuantity = existingItem
-? existingItem.quantity + quantity
-: quantity;
-
-if (newQuantity > 99) {
-return {
-success: false,
-message:
-"A maximum of 99 units of a product can be kept in the cart.",
-};
+  throw error;
 }
-
-if (newQuantity > product.stock) {
-return {
-success: false,
-message:
-`Only ${product.stock} item(s) of ${product.name} are available. ` +
-`Your cart already contains ${existingItem?.quantity ?? 0}.`,
-};
-}
-
-await prisma.cartItem.upsert({
-where: {
-cartId_productId: {
-cartId: cart.id,
-productId: product.id,
-},
-},
-create: {
-cartId: cart.id,
-productId: product.id,
-quantity,
-},
-update: {
-quantity: newQuantity,
-},
-});
 
 return {
 success: true,

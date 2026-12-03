@@ -293,24 +293,12 @@ export default function Home() {
           </h2>
 
           <p className="mx-auto mt-4 max-w-xl text-gray-400">
-            Get product launches, technology updates and special offers
-            delivered to your inbox.
+            Product launches and technology updates are coming soon.
           </p>
 
-          <form className="mx-auto mt-8 flex max-w-lg flex-col gap-3 sm:flex-row">
-            <input
-              type="email"
-              placeholder="Your email address"
-              className="min-w-0 flex-1 rounded-full px-5 py-3 text-black outline-none"
-            />
-
-            <button
-              type="submit"
-              className="rounded-full bg-white px-6 py-3 font-semibold text-black hover:bg-gray-200"
-            >
-              Subscribe
-            </button>
-          </form>
+          <p className="mx-auto mt-8 max-w-lg rounded-full border border-white/20 px-5 py-3 text-sm text-gray-300">
+            Newsletter sign-ups are not available yet.
+          </p>
         </div>
       </section>
     </main>

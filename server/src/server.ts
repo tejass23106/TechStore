@@ -17,7 +17,9 @@ import chatbotRouter from "./routes/chatbot.js";
 import subscriptionRouter from "./routes/subscription.js";
 import proFeaturesRouter from "./routes/proFeatures.js";
 import { apiRateLimiter } from "./Middleware/rateLimit.js";
-import { releaseExpiredStockReservations } from "./lib/stockReservations.js";
+import { dispatchPendingPaymentNotifications } from "./lib/paymentNotifications.js";
+import { expirePendingOrderReservations } from "./lib/orderReservations.js";
+import { dispatchPendingPaymentRecoveries } from "./lib/paymentRecovery.js";
 
 dotenv.config();
 
@@ -28,8 +30,36 @@ app.use(helmet());
 
 const PORT = process.env.PORT || 5000;
 
-const FRONTEND_URL =
-  process.env.FRONTEND_URL || "http://localhost:5173";
+function getFrontendUrl() {
+  const configuredUrl = process.env.FRONTEND_URL?.trim();
+  if (!configuredUrl && process.env.NODE_ENV !== "development") {
+    throw new Error(
+      "FRONTEND_URL is required outside local development"
+    );
+  }
+
+  const frontendUrl = configuredUrl || "http://localhost:5173";
+  let parsedUrl: URL;
+  try {
+    parsedUrl = new URL(frontendUrl);
+  } catch {
+    throw new Error("FRONTEND_URL must be a valid absolute URL");
+  }
+
+  if (
+    parsedUrl.origin !== frontendUrl ||
+    (process.env.NODE_ENV !== "development" &&
+      parsedUrl.protocol !== "https:")
+  ) {
+    throw new Error(
+      "FRONTEND_URL must be an origin without a trailing slash and use HTTPS outside local development"
+    );
+  }
+
+  return frontendUrl;
+}
+
+const FRONTEND_URL = getFrontendUrl();
 
 app.use(
   cors({
@@ -54,14 +84,6 @@ app.use((req, res, next) => {
   );
 
   if (!stateChangingMethod) {
-    return next();
-  }
-
-  // Allow scheduled reservation expiry endpoint when authenticated by secret header
-  if (
-    req.path === "/api/orders/release-expired" &&
-    (req.header("x-cron-secret") || req.header("authorization"))
-  ) {
     return next();
   }
 
@@ -146,11 +168,18 @@ app.listen(PORT, () => {
   console.log(
     `TechStore server running on http://localhost:${PORT}`
   );
-
-  const EXPIRY_CHECK_INTERVAL_MS = 60 * 1000;
-  setInterval(() => {
-    releaseExpiredStockReservations().catch((err) => {
-      console.error("Background reservation expiry check error:", err);
+  const runBackgroundJobs = () => {
+    void Promise.all([
+      dispatchPendingPaymentNotifications(),
+      expirePendingOrderReservations(),
+      dispatchPendingPaymentRecoveries(),
+    ]).catch(() => {
+      console.error("A background job failed; it will be retried");
     });
-  }, EXPIRY_CHECK_INTERVAL_MS);
+  };
+
+  runBackgroundJobs();
+  setInterval(() => {
+    runBackgroundJobs();
+  }, 30_000).unref();
 });

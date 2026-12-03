@@ -6,9 +6,7 @@ import {
   Loader2,
   MailCheck,
 } from "lucide-react";
-
-const API_URL =
-  import.meta.env.VITE_API_URL || "http://localhost:5000/api";
+import { API_URL } from "../lib/apiConfig";
 
 type VerificationState =
   | "verifying"

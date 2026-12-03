@@ -13,18 +13,6 @@ import {
   clearCart,
 } from "../chatbot/tools.js";
 
-function getGeminiClient(): GoogleGenAI | null {
-  const apiKey = process.env.GEMINI_API_KEY;
-
-  if (!apiKey) {
-    return null;
-  }
-
-  return new GoogleGenAI({
-    apiKey,
-  });
-}
-
 const GEMINI_MODEL = "gemini-3.6-flash";
 
 /* -------------------------------------------------------------------------- */
@@ -615,12 +603,12 @@ export async function generateChatbotResponse(
    * Product catalog retrieval is no longer dependent on this section.
    */
 
-  const ai = getGeminiClient();
-
-  if (!ai) {
-    return "The AI shopping assistant is temporarily unavailable because the AI service is not configured.";
+  const apiKey = process.env.GEMINI_API_KEY;
+  if (!apiKey) {
+    throw createUnavailableError();
   }
 
+  const ai = new GoogleGenAI({ apiKey });
   const chatbotStart = performance.now();
 
   let response;

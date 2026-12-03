@@ -11,15 +11,23 @@ resetPasswordSchema,
 } from "../Middleware/validation.js";
 import prisma from "../lib/prisma.js";
 import {
+EmailConfigurationError,
+EmailProviderError,
 sendPasswordResetEmail,
 sendEmailVerificationEmail,
 } from "../lib/email.js";
+import {
+  completePasswordReset,
+  createPasswordResetRequester,
+  PasswordResetDeliveryError,
+  PASSWORD_RESET_REQUEST_MESSAGE,
+  verifyPasswordResetToken,
+} from "../lib/passwordReset.js";
 import { authRateLimiter } from "../Middleware/rateLimit.js";
 
 const router = Router();
 
 const SESSION_DURATION_DAYS = 7;
-
 function createSessionId() {
   return crypto.randomBytes(32).toString("hex");
 }
@@ -311,68 +319,75 @@ const { email } = req.body;
     });
   }
 
-  const normalizedEmail =
-    email.trim().toLowerCase();
-
-  const user =
-    await prisma.user.findUnique({
-      where: {
-        email: normalizedEmail,
-      },
-    });
-
-  if (!user) {
-    return res.json({
-      message:
-        "If an account exists with this email, a password reset link has been sent.",
-    });
+  const requestReset = createPasswordResetRequester({
+    findUserByEmail: (normalizedEmail) =>
+      prisma.user.findUnique({
+        where: { email: normalizedEmail },
+        select: { id: true, email: true },
+      }),
+    createResetToken: ({ userId, tokenHash, expiresAt }) =>
+      prisma.passwordResetToken.create({
+        data: { userId, tokenHash, expiresAt },
+        select: { id: true },
+      }),
+    sendResetEmail: sendPasswordResetEmail,
+    deleteResetToken: (id) =>
+      prisma.passwordResetToken.deleteMany({
+        where: { id, usedAt: null },
+      }),
+    deleteSupersededTokens: (userId, beforeId) =>
+      prisma.passwordResetToken.deleteMany({
+        where: {
+          userId,
+          id: { lt: beforeId },
+          usedAt: null,
+        },
+      }),
+  });
+  try {
+    const result = await requestReset(email);
+    if (result.status === "unknown") {
+      console.info("Password reset requested for an unknown account");
+    } else {
+      console.info("Resend accepted password reset email:", {
+        emailId: result.emailId,
+      });
+    }
+  } catch (error) {
+    const deliveryError =
+      error instanceof PasswordResetDeliveryError
+        ? error.providerError
+        : error;
+    if (deliveryError instanceof EmailProviderError) {
+      console.error("Password reset email rejected by Resend:", {
+        statusCode: deliveryError.statusCode,
+        message: deliveryError.providerMessage,
+      });
+    } else if (deliveryError instanceof EmailConfigurationError) {
+      console.error("Password reset email configuration error:", {
+        message: deliveryError.message,
+      });
+    } else {
+      console.error("Password reset request failed:", {
+        errorName:
+          deliveryError instanceof Error
+            ? deliveryError.name
+            : "UnknownError",
+      });
+    }
   }
 
-  await prisma.passwordResetToken.deleteMany({
-    where: {
-      userId: user.id,
-      usedAt: null,
-    },
-  });
-
-  const resetToken =
-    crypto.randomBytes(32).toString("hex");
-
-  const tokenHash = crypto
-    .createHash("sha256")
-    .update(resetToken)
-    .digest("hex");
-
-  const expiresAt = new Date(
-    Date.now() + 30 * 60 * 1000
-  );
-
-  await prisma.passwordResetToken.create({
-    data: {
-      userId: user.id,
-      tokenHash,
-      expiresAt,
-    },
-  });
-
-  await sendPasswordResetEmail(
-    user.email,
-    resetToken
-  );
-
-  return res.json({
-    message:
-      "If an account exists with this email, a password reset link has been sent.",
+  return res.status(202).json({
+    message: PASSWORD_RESET_REQUEST_MESSAGE,
   });
 } catch (error) {
-  console.error(
-    "Forgot password error:",
-    error
-  );
+  console.error("Forgot password request failed:", {
+    errorName:
+      error instanceof Error ? error.name : "UnknownError",
+  });
 
-  return res.status(500).json({
-    message:
-      "Unable to process password reset request",
+  return res.status(503).json({
+    message: "Password reset is temporarily unavailable",
   });
 }
 
@@ -405,45 +420,32 @@ typeof req.query.token === "string"
     });
   }
 
-  const tokenHash = crypto
-    .createHash("sha256")
-    .update(token)
-    .digest("hex");
+  const result = await verifyPasswordResetToken(
+    token,
+    (tokenHash) =>
+      prisma.passwordResetToken.findUnique({
+        where: { tokenHash },
+        include: {
+          user: {
+            select: { id: true, email: true },
+          },
+        },
+      })
+  );
 
-  const tokenRecord =
-    await prisma.passwordResetToken.findUnique({
-      where: {
-        tokenHash,
-      },
-      include: {
-        user: true,
-      },
-    });
-
-  if (!tokenRecord) {
-    return res.status(404).json({
-      message: "Invalid or expired token",
-    });
-  }
-
-  if (tokenRecord.expiresAt <= new Date()) {
-    return res.status(404).json({
-      message: "Token has expired",
-    });
-  }
-
-  if (tokenRecord.usedAt) {
-    return res.status(404).json({
-      message: "Token has already been used",
-    });
+  if (!result.valid) {
+    const message =
+      result.reason === "expired"
+        ? "Token has expired"
+        : result.reason === "used"
+          ? "Token has already been used"
+          : "Invalid or expired token";
+    return res.status(404).json({ message });
   }
 
   return res.json({
     message: "Token is valid",
-    user: {
-      id: tokenRecord.user.id,
-      email: tokenRecord.user.email,
-    },
+    user: result.user,
   });
 } catch (error) {
   console.error(
@@ -491,100 +493,12 @@ const { token, password } = req.body;
     });
   }
 
-  const tokenHash = crypto
-    .createHash("sha256")
-    .update(token)
-    .digest("hex");
-
-  const passwordHash =
-    await bcrypt.hash(password, 12);
-
-  const result =
-    await prisma.$transaction(async (tx) => {
-      const tokenRecord =
-        await tx.passwordResetToken.findUnique({
-          where: {
-            tokenHash,
-          },
-          select: {
-            id: true,
-            userId: true,
-            expiresAt: true,
-            usedAt: true,
-          },
-        });
-
-      if (!tokenRecord) {
-        return {
-          success: false,
-          reason: "invalid",
-        } as const;
-      }
-
-      if (tokenRecord.expiresAt <= new Date()) {
-        return {
-          success: false,
-          reason: "expired",
-        } as const;
-      }
-
-      if (tokenRecord.usedAt) {
-        return {
-          success: false,
-          reason: "used",
-        } as const;
-      }
-
-      const consumed =
-        await tx.passwordResetToken.updateMany({
-          where: {
-            id: tokenRecord.id,
-            usedAt: null,
-            expiresAt: {
-              gt: new Date(),
-            },
-          },
-          data: {
-            usedAt: new Date(),
-          },
-        });
-
-      if (consumed.count !== 1) {
-        return {
-          success: false,
-          reason: "used",
-        } as const;
-      }
-
-      await tx.user.update({
-        where: {
-          id: tokenRecord.userId,
-        },
-        data: {
-          passwordHash,
-        },
-      });
-
-      await tx.passwordResetToken.deleteMany({
-        where: {
-          userId: tokenRecord.userId,
-          id: {
-            not: tokenRecord.id,
-          },
-          usedAt: null,
-        },
-      });
-
-      await tx.session.deleteMany({
-        where: {
-          userId: tokenRecord.userId,
-        },
-      });
-
-      return {
-        success: true,
-      } as const;
-    });
+  const result = await completePasswordReset(
+    token,
+    password,
+    (callback) => prisma.$transaction(callback),
+    (value) => bcrypt.hash(value, 12)
+  );
 
   if (!result.success) {
     if (result.reason === "expired") {
@@ -832,13 +746,6 @@ req.cookies?.techstore_session;
     });
   }
 
-  await prisma.emailVerificationToken.deleteMany({
-    where: {
-      userId: session.userId,
-      usedAt: null,
-    },
-  });
-
   const verificationToken =
     crypto.randomBytes(32).toString("hex");
 
@@ -851,18 +758,43 @@ req.cookies?.techstore_session;
     Date.now() + 24 * 60 * 60 * 1000
   );
 
-  await prisma.emailVerificationToken.create({
+  const newVerificationToken =
+    await prisma.emailVerificationToken.create({
     data: {
       userId: session.userId,
       tokenHash,
       expiresAt,
     },
+    select: {
+      id: true,
+    },
   });
 
-  await sendEmailVerificationEmail(
-    session.user.email,
-    verificationToken
-  );
+  try {
+    await sendEmailVerificationEmail(
+      session.user.email,
+      verificationToken
+    );
+  } catch (error) {
+    await prisma.emailVerificationToken.deleteMany({
+      where: {
+        id: newVerificationToken.id,
+        usedAt: null,
+      },
+    });
+
+    throw error;
+  }
+
+  await prisma.emailVerificationToken.deleteMany({
+    where: {
+      userId: session.userId,
+      id: {
+        not: newVerificationToken.id,
+      },
+      usedAt: null,
+    },
+  });
 
   return res.json({
     message:

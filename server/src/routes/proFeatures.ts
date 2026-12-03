@@ -5,29 +5,9 @@ import { GoogleGenAI } from "@google/genai";
 
 const router = Router();
 
-function getGeminiClient(): GoogleGenAI | null {
-  const apiKey = process.env.GEMINI_API_KEY;
-
-  if (!apiKey) {
-    return null;
-  }
-
-  return new GoogleGenAI({
-    apiKey,
-  });
-}
-
 router.post("/recommendations", requirePro, async (req, res) => {
   try {
-    const ai = getGeminiClient();
-
-    if (!ai) {
-      return res.status(503).json({
-        message:
-          "TechStore Pro AI is currently unavailable because the AI service is not configured.",
-      });
-    }
-
+    const apiKey = process.env.GEMINI_API_KEY;
     const { query, budget } = req.body;
 
     if (typeof query !== "string" || !query.trim()) {
@@ -47,6 +27,15 @@ router.post("/recommendations", requirePro, async (req, res) => {
     ) {
       return res.status(400).json({
         message: "Budget must be a valid positive number",
+      });
+    }
+
+    if (!apiKey) {
+      console.error(
+        "Pro recommendations are unavailable: GEMINI_API_KEY is not configured"
+      );
+      return res.status(503).json({
+        message: "Pro recommendations are temporarily unavailable",
       });
     }
 
@@ -121,7 +110,7 @@ router.post("/recommendations", requirePro, async (req, res) => {
       "- Use clean Markdown.\n" +
       "- Do not output JSON.";
 
-    const response = await ai.models.generateContent({
+    const response = await new GoogleGenAI({ apiKey }).models.generateContent({
       model: "gemini-3.6-flash",
       contents: [
         {

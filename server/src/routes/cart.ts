@@ -6,6 +6,10 @@ import {
   addCartItemSchema,
   updateCartItemSchema,
 } from "../Middleware/validation.js";
+import {
+  addCartQuantity,
+  CartQuantityLimitError,
+} from "../lib/cartQuantity.js";
 
 import {
   requireAuth,
@@ -83,94 +87,43 @@ router.post(
         });
       }
 
-      if (quantity > 99) {
-        return res.status(400).json({
-          message: "Quantity cannot exceed 99",
+      const product = await prisma.product.findUnique({
+       where: {
+  id: productId,
+  active: true,
+},
+      });
+
+      if (!product) {
+        return res.status(404).json({
+          message: "Product not found",
         });
       }
 
-      await prisma.$transaction(async (tx) => {
-        const product = await tx.product.findUnique({
-          where: {
-            id: productId,
-            active: true,
-          },
+      if (product.stock < quantity) {
+        return res.status(400).json({
+          message: "Requested quantity exceeds available stock",
         });
+      }
 
-        if (!product) {
-          throw new Error("PRODUCT_NOT_FOUND");
-        }
-
-        const cart = await tx.cart.upsert({
-          where: {
-            userId,
-          },
-          create: {
-            userId,
-          },
-          update: {},
-        });
-
-        const existingItem = await tx.cartItem.findUnique({
-          where: {
-            cartId_productId: {
-              cartId: cart.id,
-              productId,
-            },
-          },
-        });
-
-        const newQuantity = existingItem
-          ? existingItem.quantity + quantity
-          : quantity;
-
-        if (newQuantity > 99) {
-          throw new Error("MAX_QUANTITY_EXCEEDED");
-        }
-
-        if (newQuantity > product.stock) {
-          throw new Error(`INSUFFICIENT_STOCK:${product.stock}`);
-        }
-
-        await tx.cartItem.upsert({
-          where: {
-            cartId_productId: {
-              cartId: cart.id,
-              productId,
-            },
-          },
-          create: {
-            cartId: cart.id,
-            productId,
-            quantity,
-          },
-          update: {
-            quantity: newQuantity,
-          },
-        });
-      });
+      await prisma.$transaction((tx) =>
+        addCartQuantity(
+          tx,
+          userId,
+          productId,
+          quantity,
+          product.stock
+        )
+      );
 
       return res.status(201).json({
         message: "Product added to cart",
       });
     } catch (error) {
-      if (error instanceof Error) {
-        if (error.message === "PRODUCT_NOT_FOUND") {
-          return res.status(404).json({
-            message: "Product not found or is no longer available",
-          });
-        }
-        if (error.message === "MAX_QUANTITY_EXCEEDED") {
-          return res.status(400).json({
-            message: "Quantity cannot exceed 99",
-          });
-        }
-        if (error.message.startsWith("INSUFFICIENT_STOCK:")) {
-          const stock = error.message.split(":")[1];
-          return res.status(400).json({
-            message: `Only ${stock} item(s) available`,
-          });
-        }
+      if (error instanceof CartQuantityLimitError) {
+        return res.status(400).json({
+          message: error.message,
+        });
       }
 
       console.error("Add to cart error:", error);
@@ -205,12 +158,6 @@ router.patch(
       if (!Number.isInteger(quantity) || quantity < 1) {
         return res.status(400).json({
           message: "Quantity must be at least 1",
-        });
-      }
-
-      if (quantity > 99) {
-        return res.status(400).json({
-          message: "Quantity cannot exceed 99",
         });
       }
 

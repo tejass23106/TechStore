@@ -203,25 +203,14 @@ enum PaymentStatus {
   REFUNDED
 }
 
-enum RefundStatus {
-  PENDING
-  SUBMITTED
-  PROCESSED
-  FAILED
-}
-
-enum RefundReason {
-  LATE_CAPTURE
-}
-
 model Order {
-  id                   Int           @id @default(autoincrement())
-  userId               Int
-  addressId            Int?
-  status               OrderStatus   @default(PENDING)
-  paymentStatus        PaymentStatus @default(PENDING)
-  stockReserved        Boolean       @default(false)
-  reservationExpiresAt DateTime?
+  id            Int           @id @default(autoincrement())
+  userId        Int
+  addressId     Int?
+  status        OrderStatus   @default(PENDING)
+  paymentStatus PaymentStatus @default(PENDING)
+  stockReserved Boolean       @default(false)
+  expiresAt     DateTime?
 
   subtotal          Int
   deliveryFee       Int     @default(0)
@@ -237,12 +226,11 @@ model Order {
   user    User          @relation(fields: [userId], references: [id], onDelete: Cascade)
   address Address?      @relation(fields: [addressId], references: [id], onDelete: SetNull)
   items   OrderItem[]
-  refunds OrderRefund[]
 
   @@index([userId])
   @@index([status])
   @@index([paymentStatus])
-  @@index([stockReserved, reservationExpiresAt])
+  @@index([status, paymentStatus, stockReserved, expiresAt])
 }
 
 model OrderItem {
@@ -251,6 +239,7 @@ model OrderItem {
   productId Int
   quantity  Int
   unitPrice Int
+  returnedQuantity Int @default(0)
 
   order   Order   @relation(fields: [orderId], references: [id], onDelete: Cascade)
   product Product @relation(fields: [productId], references: [id], onDelete: Restrict)
@@ -290,23 +279,71 @@ model RazorpayWebhookEvent {
   @@index([lockedBy])
 }
 
-model OrderRefund {
-  id               Int          @id @default(autoincrement())
-  orderId          Int
-  paymentId        String
-  razorpayRefundId String?      @unique
-  idempotencyKey   String       @unique
-  amountPaise      Int
-  reason           RefundReason
-  status           RefundStatus @default(PENDING)
-  errorMessage     String?
+model PaymentNotification {
+  id        String    @id @default(cuid())
+  key       String    @unique
+  orderId   Int
+  email     String
+  paymentId String
+  amount    Int
+  attempts  Int       @default(0)
+  status    String    @default("PENDING")
+  nextAttemptAt DateTime @default(now())
+  leaseUntil DateTime?
+  claimToken String?
+  lastError String?
+  failedAt DateTime?
+  providerMessageId String?
+  sentAt    DateTime?
+  createdAt DateTime  @default(now())
 
-  createdAt   DateTime  @default(now())
-  updatedAt   DateTime  @updatedAt
-  processedAt DateTime?
+  @@index([status, nextAttemptAt, leaseUntil])
+  @@index([sentAt])
+  @@index([createdAt])
+}
 
-  order Order @relation(fields: [orderId], references: [id], onDelete: Restrict)
+model RazorpayRefundEvent {
+  id        String   @id
+  paymentId String
+  orderId   Int?
+  amount    Decimal  @db.Decimal(12, 2)
+  status    String
+  receivedAt DateTime @default(now())
 
-  @@unique([orderId, paymentId, reason])
-  @@index([status])
+  @@index([orderId])
+  @@index([paymentId])
+}
+
+model PaymentRecovery {
+  paymentId       String   @id
+  orderId         Int?
+  razorpayOrderId String
+  amountPaise     Int
+  currency        String
+  reason          String
+  status          String   @default("NEEDS_REVIEW")
+  attempts        Int      @default(0)
+  nextAttemptAt   DateTime @default(now())
+  leaseUntil      DateTime?
+  claimToken      String?
+  refundRequestStartedAt DateTime?
+  providerRefundId String?
+  lastError       String?
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  @@index([status, nextAttemptAt, leaseUntil])
+  @@index([orderId])
+}
+
+model OrderInventoryReturn {
+  id        String   @id @default(cuid())
+  key       String   @unique
+  orderId   Int
+  orderItemId Int
+  quantity  Int
+  createdAt DateTime @default(now())
+
+  @@index([orderId])
+  @@index([orderItemId])
 }
