@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import { useSearchParams } from "react-router-dom";
 import ProductCard from "../components/ProductCard";
 import { getProducts } from "../lib/api";
 
@@ -23,7 +24,8 @@ type SortOption =
 
 export default function Products() {
   const [products, setProducts] = useState<Product[]>([]);
-  const [category, setCategory] = useState("All");
+  const [searchParams, setSearchParams] = useSearchParams();
+  const categoryParam = searchParams.get("category");
   const [search, setSearch] = useState("");
   const [sort, setSort] = useState<SortOption>("default");
   const [inStockOnly, setInStockOnly] = useState(false);
@@ -43,6 +45,25 @@ export default function Products() {
       });
   }, []);
 
+  useEffect(() => {
+    if (products.length === 0) return;
+
+    const categories = Array.from(
+      new Set(products.map((product) => product.category))
+    );
+    const requestedCategory = searchParams.get("category");
+
+    if (
+      requestedCategory &&
+      !categories.includes(requestedCategory)
+    ) {
+      setSearchParams((current) => {
+        current.delete("category");
+        return current;
+      }, { replace: true });
+    }
+  }, [products, searchParams, setSearchParams]);
+
   const categories = useMemo(() => {
     const uniqueCategories = Array.from(
       new Set(products.map((product) => product.category))
@@ -50,6 +71,11 @@ export default function Products() {
 
     return ["All", ...uniqueCategories];
   }, [products]);
+
+  const category =
+    categoryParam && categories.includes(categoryParam)
+      ? categoryParam
+      : "All";
 
   const filteredProducts = useMemo(() => {
     const filtered = products.filter((product) => {
@@ -93,9 +119,12 @@ export default function Products() {
 
   const clearFilters = () => {
     setSearch("");
-    setCategory("All");
     setSort("default");
     setInStockOnly(false);
+    setSearchParams((current) => {
+      current.delete("category");
+      return current;
+    });
   };
 
   if (loading) {
@@ -159,7 +188,16 @@ export default function Products() {
             return (
               <button
                 key={item}
-                onClick={() => setCategory(item)}
+                onClick={() => {
+                  setSearchParams((current) => {
+                    if (item === "All") {
+                      current.delete("category");
+                    } else {
+                      current.set("category", item);
+                    }
+                    return current;
+                  });
+                }}
                 className={
                   active
                     ? "rounded-full bg-black px-5 py-2.5 text-sm font-semibold text-white"

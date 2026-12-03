@@ -9,6 +9,8 @@ sendProSubscriptionEndedEmail,
 } from "../lib/email.js";
 
 import prisma from "../lib/prisma.js";
+import { finalizeCapturedPayment } from "../lib/paymentFinalization.js";
+import { accountProcessedRefund } from "../lib/refundAccounting.js";
 
 const router = Router();
 
@@ -836,12 +838,9 @@ if (
       where: {
         razorpayOrderId,
       },
-      include: {
-        items: true,
-      },
     });
 
-  if (!order) {
+  if (!order && event === "payment.failed") {
     await prisma.razorpayWebhookEvent.update({
       where: {
         id: eventId,
@@ -865,22 +864,6 @@ if (
    */
 
   if (event === "payment.failed") {
-    if (
-      order.status === "PENDING" &&
-      order.paymentStatus === "PENDING"
-    ) {
-      await prisma.order.updateMany({
-        where: {
-          id: order.id,
-          status: "PENDING",
-          paymentStatus: "PENDING",
-        },
-        data: {
-          paymentStatus: "FAILED",
-        },
-      });
-    }
-
     await prisma.razorpayWebhookEvent.update({
       where: {
         id: eventId,
@@ -905,148 +888,43 @@ if (
 
   if (
     paymentStatus !== "captured" ||
-    paymentAmount !== order.total * 100 ||
+    paymentAmount === null ||
+    !Number.isSafeInteger(paymentAmount) ||
+    paymentAmount <= 0 ||
     paymentCurrency !== "INR"
   ) {
     throw new Error(
-      `Payment validation failed for order ${order.id}`,
+      "Captured payment validation failed",
     );
   }
 
-  /**
-   * Claim the order, deduct stock and clear the cart
-   * inside ONE transaction.
-   */
+  const result = await prisma.$transaction(async (tx) => {
+    const outcome = await finalizeCapturedPayment(tx, {
+      orderId: order?.id ?? null,
+      razorpayOrderId,
+      paymentId: razorpayPaymentId,
+      amountPaise: paymentAmount,
+      currency: paymentCurrency,
+    });
 
-  const result =
-    await prisma.$transaction(
-      async (tx) => {
-        const currentOrder =
-          await tx.order.findUnique({
-            where: {
-              id: order.id,
-            },
-            include: {
-              items: true,
-            },
-          });
-
-        if (!currentOrder) {
-          throw new Error(
-            "Order not found",
-          );
-        }
-
-        /**
-         * Another process, such as /verify,
-         * may have completed the payment first.
-         */
-
-        if (
-          currentOrder.status ===
-            "CONFIRMED" &&
-          currentOrder.paymentStatus ===
-            "PAID"
-        ) {
-          return {
-            processed: false,
-          };
-        }
-
-        if (
-          currentOrder.status !==
-            "PENDING" ||
-          currentOrder.paymentStatus !==
-            "PENDING"
-        ) {
-          return {
-            processed: false,
-          };
-        }
-
-        /**
-         * First atomically claim the order.
-         */
-
-        const claimed =
-          await tx.order.updateMany({
-            where: {
-              id: currentOrder.id,
-              status: "PENDING",
-              paymentStatus: "PENDING",
-            },
-            data: {
-              status: "CONFIRMED",
-              paymentStatus: "PAID",
-              razorpayPaymentId,
-            },
-          });
-
-        if (claimed.count !== 1) {
-          return {
-            processed: false,
-          };
-        }
-
-        /**
-         * Then atomically decrement stock.
-         */
-
-        for (const item of currentOrder.items) {
-          const updatedProduct =
-            await tx.product.updateMany({
-              where: {
-                id: item.productId,
-                stock: {
-                  gte: item.quantity,
-                },
-              },
-              data: {
-                stock: {
-                  decrement: item.quantity,
-                },
-              },
-            });
-
-          if (updatedProduct.count !== 1) {
-            throw new Error(
-              `Insufficient stock for product ${item.productId}`,
-            );
-          }
-        }
-
-        /**
-         * Clear the authenticated user's cart.
-         */
-
-        await tx.cartItem.deleteMany({
-          where: {
-            cart: {
-              userId: currentOrder.userId,
-            },
-          },
-        });
-
-        return {
-          processed: true,
-        };
+    await tx.razorpayWebhookEvent.update({
+      where: {
+        id: eventId,
       },
-    );
+      data: {
+        processed: true,
+        processedAt: new Date(),
+      },
+    });
 
-  await prisma.razorpayWebhookEvent.update({
-    where: {
-      id: eventId,
-    },
-    data: {
-      processed: true,
-      processedAt: new Date(),
-    },
+    return outcome;
   });
 
   return res.json({
-    message: result.processed
-      ? "Payment captured successfully"
-      : "Payment already processed",
+    message:
+      result === "PAID"
+        ? "Payment captured successfully"
+        : "Captured payment queued for recovery",
   });
 }
 
@@ -1086,10 +964,21 @@ if (event === "refund.processed") {
     typeof refund.status === "string"
       ? refund.status
       : "";
+  const refundId =
+    "id" in refund &&
+    typeof refund.id === "string"
+      ? refund.id
+      : "";
 
   if (!paymentId) {
     throw new Error(
       "Invalid refund payment ID",
+    );
+  }
+
+  if (!refundId) {
+    throw new Error(
+      "Invalid refund ID",
     );
   }
 
@@ -1124,59 +1013,10 @@ if (event === "refund.processed") {
 
   await prisma.$transaction(
     async (tx) => {
-      const order =
-        await tx.order.findFirst({
-          where: {
-            razorpayPaymentId: paymentId,
-          },
-        });
-
-      if (!order) {
-        return;
-      }
-
-      const refundAmountRupees =
-        new Prisma.Decimal(
-          refundAmountPaise,
-        ).div(100);
-
-      const currentRefundedAmount =
-        new Prisma.Decimal(
-          order.refundedAmount,
-        );
-
-      const orderTotal =
-        new Prisma.Decimal(order.total);
-
-      const newRefundedAmount =
-        currentRefundedAmount.plus(
-          refundAmountRupees,
-        );
-
-      if (
-        newRefundedAmount.gt(orderTotal)
-      ) {
-        throw new Error(
-          `Refund amount exceeds order total for order ${order.id}`,
-        );
-      }
-
-      await tx.order.update({
-        where: {
-          id: order.id,
-        },
-        data: {
-          refundedAmount:
-            newRefundedAmount,
-          ...(newRefundedAmount.equals(
-            orderTotal,
-          )
-            ? {
-                paymentStatus:
-                  "REFUNDED",
-              }
-            : {}),
-        },
+      await accountProcessedRefund(tx, {
+        refundId,
+        paymentId,
+        amountPaise: refundAmountPaise,
       });
     },
     {

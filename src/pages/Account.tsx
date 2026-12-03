@@ -10,9 +10,7 @@ import {
   User,
 } from "lucide-react";
 import { useAuth } from "../context/useAuth";
-
-const API_URL =
-  import.meta.env.VITE_API_URL || "http://localhost:5000/api";
+import { API_URL } from "../lib/apiConfig";
 
 type SubscriptionStatus = {
   id: number | null;

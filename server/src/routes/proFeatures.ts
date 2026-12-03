@@ -5,18 +5,9 @@ import { GoogleGenAI } from "@google/genai";
 
 const router = Router();
 
-const apiKey = process.env.GEMINI_API_KEY;
-
-if (!apiKey) {
-  throw new Error("GEMINI_API_KEY is not defined");
-}
-
-const ai = new GoogleGenAI({
-  apiKey,
-});
-
 router.post("/recommendations", requirePro, async (req, res) => {
   try {
+    const apiKey = process.env.GEMINI_API_KEY;
     const { query, budget } = req.body;
 
     if (typeof query !== "string" || !query.trim()) {
@@ -39,6 +30,15 @@ router.post("/recommendations", requirePro, async (req, res) => {
       });
     }
 
+    if (!apiKey) {
+      console.error(
+        "Pro recommendations are unavailable: GEMINI_API_KEY is not configured"
+      );
+      return res.status(503).json({
+        message: "Pro recommendations are temporarily unavailable",
+      });
+    }
+
     const products = await prisma.product.findMany({
       where: {
         active: true,
@@ -58,14 +58,14 @@ router.post("/recommendations", requirePro, async (req, res) => {
         price: true,
         stock: true,
         rating: true,
-        reviewCount: true,
+        reviews: true,
       },
       orderBy: [
         {
           rating: "desc",
         },
         {
-          reviewCount: "desc",
+          reviews: "desc",
         },
       ],
       take: 20,
@@ -87,7 +87,7 @@ router.post("/recommendations", requirePro, async (req, res) => {
       price: Number(product.price),
       stock: product.stock,
       rating: product.rating,
-      reviewCount: product.reviewCount,
+      reviewCount: product.reviews,
     }));
 
     const prompt =
@@ -110,7 +110,7 @@ router.post("/recommendations", requirePro, async (req, res) => {
       "- Use clean Markdown.\n" +
       "- Do not output JSON.";
 
-    const response = await ai.models.generateContent({
+    const response = await new GoogleGenAI({ apiKey }).models.generateContent({
       model: "gemini-3.6-flash",
       contents: [
         {

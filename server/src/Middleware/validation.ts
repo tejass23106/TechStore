@@ -258,3 +258,22 @@ export const adminOrderStatusSchema = z.object({
     "CANCELLED",
   ]),
 });
+
+export const adminOrderReturnSchema = z.object({
+  idempotencyKey: z.string().trim().min(8).max(100),
+  items: z
+    .array(
+      z.object({
+        orderItemId: z.coerce.number().int().positive(),
+        quantity: z.coerce.number().int().min(1).max(99),
+      })
+    )
+    .min(1)
+    .max(50)
+    .refine(
+      (items) =>
+        new Set(items.map((item) => item.orderItemId)).size ===
+        items.length,
+      "Each order item may appear only once"
+    ),
+});
